@@ -8,6 +8,7 @@ import math
 import operator
 import os
 import uuid
+from dataclasses import dataclass, field
 
 import httpx
 import websockets
@@ -15,6 +16,7 @@ from dotenv import load_dotenv
 from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile, WebSocket, WebSocketDisconnect
 from fastapi.responses import HTMLResponse
 from fastapi.staticfiles import StaticFiles
+from starlette.websockets import WebSocketState
 
 load_dotenv()
 
@@ -26,13 +28,14 @@ YANDEX_FOLDER_ID = os.getenv("YANDEX_FOLDER_ID", "")
 # Доступные realtime-модели. Модель выбирается в браузере и приходит
 # query-параметром при подключении к /ws (зашита в URL соединения с Yandex,
 # поэтому смена модели = переподключение).
-REALTIME_MODELS = {"speech-realtime-250923", "speech-realtime-260528"}
-DEFAULT_MODEL = "speech-realtime-260528"
+DEFAULT_MODEL = "speech-realtime-deepseek-v4-flash"
+TTS_MODEL = "speech-realtime-tts-live/latest"
+REALTIME_MODELS = {DEFAULT_MODEL, "speech-realtime-max-tts-live/latest", TTS_MODEL}
 
 
 def yandex_ws_url(model: str) -> str:
     return (
-        "wss://ai.api.cloud.yandex.net/v1/realtime"
+        "wss://ai.api.cloud.yandex.net/v1/realtime/openai"
         f"?model=gpt://{YANDEX_FOLDER_ID}/{model}"
     )
 
@@ -48,38 +51,39 @@ MAX_UPLOAD_SIZE = 128 * 1024 * 1024
 
 # ==== Per-session RAG state ====
 
-# session_id → {vector_store_id, file_id, filename}
-sessions: dict[str, dict[str, str | None]] = {}
+@dataclass
+class RagSession:
+    model: str
+    active: dict[str, str] = field(default_factory=dict)
+    revision: int = 0  # Инвалидирует незавершённую загрузку при замене файла или очистке.
+    pending_deletes: set[tuple[str, str]] = field(default_factory=set)
+    cleanup_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
 
 
-def _empty_rag() -> dict[str, str | None]:
-    return {"vector_store_id": None, "file_id": None, "filename": None}
+sessions: dict[str, RagSession] = {}
 
 
-async def _delete_rag(rag: dict) -> None:
-    """Удаляет vector store и файл из Yandex для завершённой сессии."""
-    if not rag.get("vector_store_id") and not rag.get("file_id"):
-        return
-    headers = yandex_rest_headers()
-    async with httpx.AsyncClient(timeout=10) as client:
-        if rag.get("vector_store_id"):
-            try:
-                await client.delete(
-                    f"{YANDEX_REST_BASE}/vector_stores/{rag['vector_store_id']}",
-                    headers=headers,
-                )
-                logger.info("Deleted vector store: %s", rag["vector_store_id"])
-            except Exception as exc:
-                logger.warning("Failed to delete vector store: %s", exc)
-        if rag.get("file_id"):
-            try:
-                await client.delete(
-                    f"{YANDEX_REST_BASE}/files/{rag['file_id']}",
-                    headers=headers,
-                )
-                logger.info("Deleted file: %s", rag["file_id"])
-            except Exception as exc:
-                logger.warning("Failed to delete file: %s", exc)
+async def _delete_rag(session: RagSession, rag: dict[str, str]) -> bool:
+    """Удаляет ненужные ресурсы и сохраняет отказы для повторной очистки сессии."""
+    for key, collection in (("vector_store_id", "vector_stores"), ("file_id", "files")):
+        if key in rag:
+            session.pending_deletes.add((collection, rag[key]))
+    async with session.cleanup_lock:
+        if not session.pending_deletes:
+            return True
+        pending = sorted(session.pending_deletes, key=lambda item: item[0] != "vector_stores")
+        headers = yandex_rest_headers()
+        async with httpx.AsyncClient(timeout=10) as client:
+            for collection, resource_id in pending:
+                try:
+                    resp = await client.delete(f"{YANDEX_REST_BASE}/{collection}/{resource_id}", headers=headers)
+                    if resp.status_code != 404:
+                        resp.raise_for_status()
+                except httpx.HTTPError as exc:
+                    logger.warning("Failed to delete %s/%s: %s", collection, resource_id, exc)
+                else:
+                    session.pending_deletes.discard((collection, resource_id))
+        return session.pending_deletes.isdisjoint(pending)
 
 
 def yandex_rest_headers() -> dict[str, str]:
@@ -120,8 +124,29 @@ TOOLS: list[dict] = [
     },
 ]
 
+_MAX_POW_EXP = 1000
+_MAX_INT_BITS = 4096
+
+
+def _bounded_pow(base, exponent, modulus=None):
+    if abs(exponent) > _MAX_POW_EXP:
+        raise ValueError("Слишком большая степень")
+    if modulus is None and isinstance(base, int) and isinstance(exponent, int) and exponent > 0:
+        # Нижняя оценка размера позволяет отклонить дорогую операцию до возведения в степень.
+        if (abs(base).bit_length() - 1) * exponent >= _MAX_INT_BITS:
+            raise ValueError("Слишком большое целое число")
+    return pow(base, exponent, modulus)
+
+
+def _bounded_round(value, ndigits=None):
+    # Бóльшая точность не изменит результат для допустимых размеров чисел.
+    if isinstance(ndigits, int):
+        ndigits = max(-_MAX_INT_BITS, min(_MAX_INT_BITS, ndigits))
+    return round(value, ndigits)
+
+
 SAFE_MATH = {
-    "abs": abs, "round": round, "min": min, "max": max, "pow": pow,
+    "abs": abs, "round": _bounded_round, "min": min, "max": max, "pow": _bounded_pow,
     "sqrt": math.sqrt, "sin": math.sin, "cos": math.cos, "tan": math.tan,
     "log": math.log, "log10": math.log10, "pi": math.pi, "e": math.e,
 }
@@ -130,12 +155,9 @@ SAFE_MATH = {
 _BIN_OPS = {
     ast.Add: operator.add, ast.Sub: operator.sub, ast.Mult: operator.mul,
     ast.Div: operator.truediv, ast.FloorDiv: operator.floordiv,
-    ast.Mod: operator.mod, ast.Pow: operator.pow,
+    ast.Mod: operator.mod, ast.Pow: _bounded_pow,
 }
 _UNARY_OPS = {ast.UAdd: operator.pos, ast.USub: operator.neg}
-
-# Ограничитель степени — не даём считать гигантские числа (2**10**9 и т.п.)
-_MAX_POW_EXP = 1000
 
 
 def _safe_eval(node: ast.AST):
@@ -146,39 +168,43 @@ def _safe_eval(node: ast.AST):
     любым другим узлам запрещён — это закрывает обход песочницы, возможный
     при использовании eval().
     """
-    if isinstance(node, ast.Expression):
-        return _safe_eval(node.body)
     if isinstance(node, ast.Constant):
-        if isinstance(node.value, (int, float)) and not isinstance(node.value, bool):
-            return node.value
-        raise ValueError("Недопустимая константа")
-    if isinstance(node, ast.BinOp) and type(node.op) in _BIN_OPS:
+        value = node.value
+    elif isinstance(node, ast.BinOp) and type(node.op) in _BIN_OPS:
         left, right = _safe_eval(node.left), _safe_eval(node.right)
-        if isinstance(node.op, ast.Pow) and isinstance(right, (int, float)) and abs(right) > _MAX_POW_EXP:
-            raise ValueError("Слишком большая степень")
-        return _BIN_OPS[type(node.op)](left, right)
-    if isinstance(node, ast.UnaryOp) and type(node.op) in _UNARY_OPS:
-        return _UNARY_OPS[type(node.op)](_safe_eval(node.operand))
-    if isinstance(node, ast.Name) and node.id in SAFE_MATH:
-        return SAFE_MATH[node.id]
-    if isinstance(node, ast.Call):
-        func = _safe_eval(node.func)
+        value = _BIN_OPS[type(node.op)](left, right)
+    elif isinstance(node, ast.UnaryOp) and type(node.op) in _UNARY_OPS:
+        value = _UNARY_OPS[type(node.op)](_safe_eval(node.operand))
+    elif isinstance(node, ast.Name):
+        value = SAFE_MATH.get(node.id)
+    elif isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
+        func = SAFE_MATH.get(node.func.id)
         if not callable(func) or node.keywords:
             raise ValueError("Недопустимый вызов")
-        return func(*[_safe_eval(arg) for arg in node.args])
-    raise ValueError("Недопустимое выражение")
+        value = func(*[_safe_eval(arg) for arg in node.args])
+    else:
+        raise ValueError("Недопустимое выражение")
+    if type(value) is int and value.bit_length() > _MAX_INT_BITS:
+        raise ValueError("Слишком большое целое число")
+    if type(value) not in (int, float) or isinstance(value, float) and not math.isfinite(value):
+        raise ValueError("Ожидается конечное действительное число")
+    return value
 
 
 def execute_tool(name: str, arguments: str) -> str:
     try:
         args = json.loads(arguments) if arguments else {}
-    except json.JSONDecodeError:
+    except (TypeError, json.JSONDecodeError):
         args = {}
 
     if name == "calculator":
-        expr = args.get("expression", "")
         try:
-            result = _safe_eval(ast.parse(expr, mode="eval"))
+            if not isinstance(args, dict) or not isinstance(args.get("expression"), str):
+                raise ValueError("Ожидается строка expression")
+            expr = args["expression"]
+            if len(expr) > 4096:
+                raise ValueError("Слишком длинное выражение")
+            result = _safe_eval(ast.parse(expr, mode="eval").body)
             return json.dumps({"result": result}, ensure_ascii=False)
         except Exception as exc:
             return json.dumps({"error": str(exc)}, ensure_ascii=False)
@@ -219,125 +245,102 @@ async def upload_rag_file(file: UploadFile = File(...), session_id: str = Form(.
     if not YANDEX_API_KEY or not YANDEX_FOLDER_ID:
         raise HTTPException(500, "YANDEX_API_KEY or YANDEX_FOLDER_ID not set")
 
-    rag = sessions.get(session_id)
-    if rag is None:
+    session = sessions.get(session_id)
+    if session is None:
         raise HTTPException(400, "Unknown session_id")
+    if session.model == TTS_MODEL:
+        raise HTTPException(400, "Режим синтеза речи не поддерживает файлы")
 
-    # Ранняя проверка по заявленному размеру (Content-Length), чтобы не читать
-    # заведомо слишком большой файл в память.
     if file.size is not None and file.size > MAX_UPLOAD_SIZE:
         raise HTTPException(413, f"Файл слишком большой: максимум {MAX_UPLOAD_SIZE // (1024 * 1024)} МБ")
 
-    file_bytes = await file.read()
+    session.revision += 1
+    revision = session.revision
+    file_bytes = await file.read(MAX_UPLOAD_SIZE + 1)
     if len(file_bytes) > MAX_UPLOAD_SIZE:
         raise HTTPException(413, f"Файл слишком большой: максимум {MAX_UPLOAD_SIZE // (1024 * 1024)} МБ")
 
+    def check_session():
+        if sessions.get(session_id) is not session or session.revision != revision:
+            raise HTTPException(409, "Загрузка отменена: сессия закрыта или выбран другой файл")
+
+    filename = file.filename or "document"
     headers = yandex_rest_headers()
+    staged = {}
+    try:
+        check_session()
+        async with httpx.AsyncClient(timeout=30) as client:
+            resp = await client.post(
+                f"{YANDEX_REST_BASE}/files",
+                headers=headers,
+                files={"file": (filename, file_bytes, file.content_type or "application/octet-stream")},
+                data={"purpose": "assistants"},
+            )
+            if not resp.is_success:
+                raise HTTPException(resp.status_code, f"File upload failed: {resp.text}")
+            staged["file_id"] = resp.json()["id"]
+            check_session()
 
-    async with httpx.AsyncClient(timeout=30) as client:
-        # Удаляем предыдущий vector store и файл этой сессии, если есть
-        if rag["vector_store_id"]:
+            resp = await client.post(
+                f"{YANDEX_REST_BASE}/vector_stores",
+                headers=headers,
+                json={
+                    "name": filename,
+                    "file_ids": [staged["file_id"]],
+                    "expires_after": {"anchor": "last_active_at", "days": 1},
+                },
+            )
+            if not resp.is_success:
+                raise HTTPException(resp.status_code, f"Vector store creation failed: {resp.text}")
+            store_id = staged["vector_store_id"] = resp.json()["id"]
             try:
-                await client.delete(
-                    f"{YANDEX_REST_BASE}/vector_stores/{rag['vector_store_id']}",
-                    headers=headers,
-                )
-                logger.info("Deleted old vector store: %s", rag["vector_store_id"])
-            except Exception as exc:
-                logger.warning("Failed to delete old vector store: %s", exc)
-            rag["vector_store_id"] = None
+                async with asyncio.timeout(600):
+                    while True:
+                        check_session()
+                        await asyncio.sleep(2)
+                        try:
+                            resp = await client.get(f"{YANDEX_REST_BASE}/vector_stores/{store_id}", headers=headers)
+                        except httpx.TransportError as exc:
+                            logger.warning("Retrying vector store status after network error: %s", exc)
+                            continue
+                        if not resp.is_success:
+                            raise HTTPException(resp.status_code, f"Polling failed: {resp.text}")
+                        store = resp.json()
+                        counts = store.get("file_counts") or {}
+                        if counts.get("failed") or counts.get("cancelled") or store.get("status") in ("failed", "expired"):
+                            raise HTTPException(422, "Не удалось проиндексировать файл")
+                        if store.get("status") == "completed":
+                            break
+            except TimeoutError:
+                raise HTTPException(504, "Vector store creation timed out after 600s") from None
 
-        if rag["file_id"]:
-            try:
-                await client.delete(
-                    f"{YANDEX_REST_BASE}/files/{rag['file_id']}",
-                    headers=headers,
-                )
-                logger.info("Deleted old file: %s", rag["file_id"])
-            except Exception as exc:
-                logger.warning("Failed to delete old file: %s", exc)
-            rag["file_id"] = None
-
-        # Загружаем файл
-        resp = await client.post(
-            f"{YANDEX_REST_BASE}/files",
-            headers=headers,
-            files={"file": (file.filename, file_bytes, file.content_type or "application/octet-stream")},
-            data={"purpose": "assistants"},
-        )
-        if resp.status_code not in (200, 201):
-            raise HTTPException(resp.status_code, f"File upload failed: {resp.text}")
-
-        file_id = resp.json()["id"]
-        rag["file_id"] = file_id
-        rag["filename"] = file.filename
-        logger.info("Uploaded file: %s -> %s", file.filename, file_id)
-
-        # Создаём Vector Store
-        resp = await client.post(
-            f"{YANDEX_REST_BASE}/vector_stores",
-            headers={**headers, "Content-Type": "application/json"},
-            json={
-                "name": file.filename,
-                "description": f"Содержимое файла «{file.filename}», загруженного пользователем.",
-                "file_ids": [file_id],
-                "expires_after": {"anchor": "last_active_at", "days": 1},
-            },
-        )
-        if resp.status_code not in (200, 201):
-            raise HTTPException(resp.status_code, f"Vector store creation failed: {resp.text}")
-
-        vector_store_id = resp.json()["id"]
-        logger.info("Created vector store: %s", vector_store_id)
-
-    # Поллинг до готовности
-    async with httpx.AsyncClient(timeout=15) as client:
-        for attempt in range(300):  # максимум 600 секунд (10 минут)
-            await asyncio.sleep(2)
-            try:
-                resp = await client.get(
-                    f"{YANDEX_REST_BASE}/vector_stores/{vector_store_id}",
-                    headers=headers,
-                )
-            except httpx.HTTPError as exc:
-                # Транзиентный сетевой сбой (таймаут одного запроса, обрыв соединения)
-                # не должен ронять всю загрузку — индексация продолжается на стороне
-                # Yandex. Логируем и повторяем на следующей итерации.
-                logger.warning("Polling request failed (attempt %d), retrying: %s", attempt + 1, exc)
-                continue
-
-            if resp.status_code not in (200, 201):
-                raise HTTPException(resp.status_code, f"Polling failed: {resp.text}")
-
-            status = resp.json().get("status")
-            logger.info("Vector store %s status: %s (attempt %d)", vector_store_id, status, attempt + 1)
-
-            if status == "completed":
-                break
-            if status in ("failed", "expired"):
-                raise HTTPException(500, f"Vector store failed with status: {status}")
-        else:
-            raise HTTPException(504, "Vector store creation timed out after 600s")
-
-    rag["vector_store_id"] = vector_store_id
-    logger.info("RAG ready: session=%s vector_store_id=%s file=%s", session_id, vector_store_id, file.filename)
-
-    return {
-        "vector_store_id": vector_store_id,
-        "filename": file.filename,
-        "file_id": file_id,
-    }
+        # Переключаем активный индекс только после успешной индексации.
+        check_session()
+        staged["filename"] = filename
+        previous, session.active = session.active, staged
+        staged = {}
+        result = session.active
+        await _delete_rag(session, previous)
+        if sessions.get(session_id) is not session or session.active is not result:
+            raise HTTPException(409, "Прикреплённый документ уже сменился или сессия закрыта")
+        return result
+    finally:
+        if staged:
+            await _delete_rag(session, staged)
 
 
 @app.delete("/api/rag/clear")
 async def clear_rag(session_id: str):
     """Удаляет vector store и файл из Yandex для данной сессии."""
-    rag = sessions.get(session_id)
-    if not rag or (not rag["vector_store_id"] and not rag["file_id"]):
+    session = sessions.get(session_id)
+    if session is None:
         return {"message": "Nothing to clear"}
-    await _delete_rag(rag)
-    rag.update({"vector_store_id": None, "file_id": None, "filename": None})
-    logger.info("RAG cleared for session %s", session_id)
+    session.revision += 1
+    previous, session.active = session.active, {}
+    if not previous and not session.pending_deletes:
+        return {"message": "Nothing to clear"}
+    if not await _delete_rag(session, previous):
+        raise HTTPException(502, "Не удалось удалить все ресурсы документа. Повторите очистку.")
     return {"message": "RAG cleared"}
 
 
@@ -360,20 +363,6 @@ async def websocket_proxy(browser_ws: WebSocket):
         logger.warning("Unknown model %r requested, falling back to %s", model, DEFAULT_MODEL)
         model = DEFAULT_MODEL
 
-    # Создаём per-session RAG state
-    session_id = str(uuid.uuid4())
-    session_rag = _empty_rag()
-    sessions[session_id] = session_rag
-
-    # Отправляем session_id и определения инструментов браузеру.
-    # Браузер использует TOOLS как единственный источник правды
-    # при построении session.update (без дублирования описаний).
-    await browser_ws.send_json({
-        "type": "app.session_id",
-        "session_id": session_id,
-        "tools": TOOLS,
-    })
-
     headers = {"Authorization": f"Api-Key {YANDEX_API_KEY}"}
 
     try:
@@ -389,9 +378,11 @@ async def websocket_proxy(browser_ws: WebSocket):
             {"type": "error", "error": {"message": f"Yandex connection failed: {exc}"}}
         )
         await browser_ws.close()
-        sessions.pop(session_id, None)
         return
 
+    session_id = str(uuid.uuid4())
+    session = RagSession(model=model)
+    sessions[session_id] = session
     logger.info("Connected to Yandex Realtime API (session=%s, model=%s)", session_id, model)
 
     async def browser_to_yandex():
@@ -451,9 +442,9 @@ async def websocket_proxy(browser_ws: WebSocket):
 
                 if msg_type == "response.done":
                     resp = msg.get("response", {})
-                    usage = resp.get("usage", {})
-                    in_det = usage.get("input_token_details", {})
-                    out_det = usage.get("output_token_details", {})
+                    usage = resp.get("usage") or {}
+                    in_det = usage.get("input_token_details") or {}
+                    out_det = usage.get("output_token_details") or {}
                     logger.info(
                         "response.done id=%s status=%s | "
                         "input=%s (text=%s cached=%s) output=%s (text=%s audio=%s) total=%s",
@@ -506,15 +497,22 @@ async def websocket_proxy(browser_ws: WebSocket):
         except Exception as exc:
             logger.error("yandex_to_browser error: %s", exc)
 
-    tasks = [
-        asyncio.create_task(browser_to_yandex()),
-        asyncio.create_task(yandex_to_browser()),
-    ]
+    tasks = []
     try:
+        await browser_ws.send_json({
+            "type": "app.session_id",
+            "session_id": session_id,
+            "tools": [] if model == TTS_MODEL else TOOLS,
+        })
+        tasks = [
+            asyncio.create_task(browser_to_yandex()),
+            asyncio.create_task(yandex_to_browser()),
+        ]
         await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
     except Exception as exc:
         logger.error("Session error: %s", exc)
     finally:
+        sessions.pop(session_id, None)
         for t in tasks:
             t.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
@@ -522,7 +520,11 @@ async def websocket_proxy(browser_ws: WebSocket):
             await yandex_ws.close()
         except Exception:
             pass
-        # Удаляем сессию и чистим RAG-ресурсы на Yandex
-        sessions.pop(session_id, None)
-        await _delete_rag(session_rag)
+        if browser_ws.client_state == browser_ws.application_state == WebSocketState.CONNECTED:
+            try:
+                await browser_ws.close()
+            except WebSocketDisconnect:
+                pass
+        if not await _delete_rag(session, session.active):
+            await _delete_rag(session, {})
         logger.info("Session ended (session=%s)", session_id)

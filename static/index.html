@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Yandex Realtime API Demo</title>
-  <link rel="stylesheet" href="static/style.css?v=20260607">
+  <link rel="stylesheet" href="static/style.css?v=20261128.1">
 </head>
 <body>
   <div id="app">
@@ -52,7 +52,7 @@
                 <polygon points="22 2 15 22 11 13 2 9 22 2"/>
               </svg>
             </button>
-            <button id="mic-btn" disabled aria-label="Push to talk">
+            <button id="mic-btn" disabled aria-label="Микрофон" aria-describedby="mic-status">
               <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                 <path d="M12 2a3 3 0 0 1 3 3v7a3 3 0 0 1-6 0V5a3 3 0 0 1 3-3z"/>
                 <path d="M19 10v1a7 7 0 0 1-14 0v-1"/>
@@ -73,15 +73,15 @@
         <div class="info-card">
           <h3 class="card-title">
             <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>
-            Возможности Realtime API
+            Возможности демо
           </h3>
           <ul class="feature-list">
-            <li>Голосовой диалог в реальном времени – низкие задержки, двунаправленный канал, потоковая передача взаимодейсивия</li>
-            <li>Voice Activity Detection (VAD) – авто-определение конца фразы</li>
-            <li>Автоматический вызов встроенных инструментов: <code>web_search</code>, <code>file_search</code>, <code>mcp</code></li>
+            <li>Голосовой диалог в реальном времени – низкие задержки, двунаправленный канал, потоковая передача аудио</li>
+            <li>Voice Activity Detection (VAD) определяет конец фразы по паузе</li>
+            <li>Ассистент может вызвать калькулятор, найти информацию в интернете или выполнить поиск по прикреплённому документу</li>
             <li>Совместимость с OpenAI Realtime API</li>
-            <li>Совместимость с сервисом SpeechKit (поддержка общедоступных и уникальных голосов)</li>
-            <li>Поддержка памяти (Short-memory в рамках сессии)</li>
+            <li>Выбор голосов SpeechKit и доступных для них амплуа</li>
+            <li>Ассистент учитывает историю диалога в текущей сессии</li>
           </ul>
         </div>
 
@@ -93,13 +93,14 @@
           </h3>
           <ol class="test-plan">
             <li><strong>Базовый диалог.</strong> Скажите «Привет, как дела?» – ассистент должен ответить голосом и текстом.</li>
-            <li><strong>Калькулятор.</strong> «Посчитай 137 умножить на 48» – пользовательский (а не встроенный) tool.</li>
-            <li><strong>Веб-поиск.</strong> «Найди последние новости про ИИ» – Yandex выполняет поиск на своей стороне.</li>
+            <li><strong>Калькулятор.</strong> Попросите вычислить 137 × 48. В чате появится вызов калькулятора с результатом 6576.</li>
+            <li><strong>Веб-поиск.</strong> Попросите найти свежие новости про ИИ и указать источники.</li>
             <li><strong>Поиск по документу.</strong> Прикрепите файл через скрепку, дождитесь зелёного значка и задайте конкретный вопрос по содержимому - например, «найди в документе упоминания …» или «что сказано про …».</li>
             <li><strong>VAD – паузы.</strong> Говорите с паузами внутри фразы – ассистент не должен прерывать раньше времени.</li>
-            <li><strong>Прерывание.</strong> Начните говорить пока ассистент отвечает – воспроизведение должно остановиться.</li>
-            <li><strong>Настройки.</strong> В ⚙️ смените голос на Дашу, попробуйте разные амплуа, выберите язык распознавания, режим ответа или измените системный промпт – нажмите «Применить».</li>
-            <li><strong>Другой язык.</strong> Переключите язык распознавания на English, спросите что-нибудь по-английски – модель ответит на английском.</li>
+            <li><strong>Прерывание.</strong> С включённым микрофоном начните говорить, пока ассистент отвечает – воспроизведение должно остановиться.</li>
+            <li><strong>Настройки.</strong> В настройках выберите другой голос, попробуйте разные амплуа, выберите язык распознавания, режим ответа или измените системный промпт – нажмите «Применить».</li>
+            <li><strong>Синтез речи.</strong> Выберите Speech TTS Live, введите фразу и нажмите «Озвучить».</li>
+            <li><strong>Другой язык.</strong> В модели DeepSeek выберите English для распознавания и синтеза. Попросите ассистента ответить по-английски.</li>
           </ol>
         </div>
 
@@ -110,12 +111,12 @@
             Документация
           </h3>
           <ul class="doc-links">
-            <li><a href="https://aistudio.yandex.ru/docs/ru/ai-studio/clientEvents/" target="_blank" rel="noopener"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>API Client events</a></li>
-            <li><a href="https://aistudio.yandex.ru/docs/ru/ai-studio/serverEvents/" target="_blank" rel="noopener"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>API Server events</a></li>
-            <li><a href="https://aistudio.yandex.ru/docs/ru/ai-studio/concepts/agents/realtime.html" target="_blank" rel="noopener"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>Голосовые агенты</a></li>
-            <li><a href="https://aistudio.yandex.ru/docs/ru/ai-studio/concepts/agents/realtime-changes.html" target="_blank" rel="noopener"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>Обновление формата Realtime API</a></li>
-            <li><a href="https://aistudio.yandex.ru/docs/ru/ai-studio/operations/agents/create-voice-agent.html" target="_blank" rel="noopener"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>Гайд: голосовой агент</a></li>
-            <li><a href="https://aistudio.yandex.ru/docs/ru/ai-studio/operations/agents/voice-text-agent.html" target="_blank" rel="noopener"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>Гайд: агент с текстовыми ответами</a></li>
+            <li><a href="https://aistudio.yandex.ru/ru/docs/ai-studio/realtime/" target="_blank" rel="noopener"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>События Realtime API</a></li>
+            <li><a href="https://aistudio.yandex.ru/ru/docs/speechkit/tts/voices" target="_blank" rel="noopener"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>Голоса и амплуа</a></li>
+            <li><a href="https://aistudio.yandex.ru/ru/docs/ai-studio/concepts/agents/realtime" target="_blank" rel="noopener"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>Голосовые агенты</a></li>
+            <li><a href="https://aistudio.yandex.ru/ru/docs/speechkit/tts/api/tts-realtime" target="_blank" rel="noopener"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>Синтез речи через Realtime API</a></li>
+            <li><a href="https://aistudio.yandex.ru/ru/docs/ai-studio/operations/agents/create-voice-agent" target="_blank" rel="noopener"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>Гайд: голосовой агент</a></li>
+            <li><a href="https://aistudio.yandex.ru/ru/docs/ai-studio/operations/agents/voice-text-agent" target="_blank" rel="noopener"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>Гайд: агент с текстовыми ответами</a></li>
           </ul>
         </div>
 
@@ -138,132 +139,57 @@
       <div class="settings-body">
         <div class="settings-left">
           <div class="settings-row">
-            <label>Модель</label>
-            <div class="custom-select" id="model-select" data-value="speech-realtime-260528">
-              <button class="custom-select__btn" type="button" aria-haspopup="listbox" aria-expanded="false">
-                <span>speech-realtime-260528</span>
-                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>
-              </button>
-              <ul class="custom-select__list" hidden role="listbox">
-                <li data-value="speech-realtime-250923" role="option">speech-realtime-250923</li>
-                <li data-value="speech-realtime-260528" role="option" class="selected">speech-realtime-260528</li>
-              </ul>
-            </div>
+            <label for="model-select">Модель</label>
+            <select id="model-select">
+              <option value="speech-realtime-deepseek-v4-flash" data-family="general" data-default-voice="masha" selected>Speech Realtime DeepSeek V4 Flash</option>
+              <option value="speech-realtime-max-tts-live/latest" data-family="livetts" data-default-voice="sofia">Speech Realtime Max TTS Live</option>
+              <option value="speech-realtime-tts-live/latest" data-family="livetts" data-default-voice="sofia" data-tts-only>Speech TTS Live · озвучивание текста</option>
+            </select>
           </div>
           <div class="settings-row">
-            <label>Язык синтеза</label>
-            <div class="custom-select" id="lang-synth-select" data-value="ru-RU">
-              <button class="custom-select__btn" type="button" aria-haspopup="listbox" aria-expanded="false">
-                <span>Русский</span>
-                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>
-              </button>
-              <ul class="custom-select__list" hidden role="listbox">
-                <li data-value="ru-RU" role="option" class="selected">Русский</li>
-                <li data-value="en-US" role="option">English</li>
-                <li data-value="de-DE" role="option">Deutsch</li>
-                <li data-value="kk-KZ" role="option">Қазақша</li>
-                <li data-value="uz-UZ" role="option">O'zbek</li>
-                <li data-value="he-IL" role="option">עברית</li>
-              </ul>
-            </div>
+            <label for="lang-synth-select">Язык синтеза</label>
+            <select id="lang-synth-select">
+              <option value="ru-RU" selected>Русский</option>
+              <option value="en-US">English</option>
+              <option value="de-DE">Deutsch</option>
+              <option value="kk-KZ">Қазақша</option>
+              <option value="uz-UZ">O'zbek</option>
+              <option value="he-IL">עברית</option>
+            </select>
           </div>
           <div class="settings-row settings-row--2col">
             <div>
-              <label>Голос</label>
-              <div class="custom-select" id="voice-select" data-value="masha">
-                <button class="custom-select__btn" type="button" aria-haspopup="listbox" aria-expanded="false">
-                  <span>Маша</span>
-                  <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>
-                </button>
-                <ul class="custom-select__list" hidden role="listbox">
-                  <li class="custom-select__group" data-group-lang="ru-RU">Женские</li>
-                  <li data-value="alena"     data-lang="ru-RU" role="option">Алёна</li>
-                  <li data-value="dasha"     data-lang="ru-RU" role="option">Даша</li>
-                  <li data-value="jane"      data-lang="ru-RU" role="option">Джейн</li>
-                  <li data-value="julia"     data-lang="ru-RU" role="option">Юлия</li>
-                  <li data-value="lera"      data-lang="ru-RU" role="option">Лера</li>
-                  <li data-value="marina"    data-lang="ru-RU" role="option">Марина</li>
-                  <li data-value="masha"     data-lang="ru-RU" role="option" class="selected">Маша</li>
-                  <li data-value="omazh"     data-lang="ru-RU" role="option">Омаж</li>
-                  <li data-value="saule_ru"  data-lang="ru-RU" role="option">Сауле</li>
-                  <li data-value="yulduz_ru" data-lang="ru-RU" role="option">Юлдуз</li>
-                  <li data-value="zamira_ru" data-lang="ru-RU" role="option">Замира</li>
-                  <li data-value="zhanar_ru" data-lang="ru-RU" role="option">Жанар</li>
-                  <li class="custom-select__group" data-group-lang="ru-RU">Мужские</li>
-                  <li data-value="alexander" data-lang="ru-RU" role="option">Александр</li>
-                  <li data-value="anton"     data-lang="ru-RU" role="option">Антон</li>
-                  <li data-value="ermil"     data-lang="ru-RU" role="option">Ермил</li>
-                  <li data-value="filipp"    data-lang="ru-RU" role="option">Филипп</li>
-                  <li data-value="kirill"    data-lang="ru-RU" role="option">Кирилл</li>
-                  <li data-value="madi_ru"   data-lang="ru-RU" role="option">Мади</li>
-                  <li data-value="zahar"     data-lang="ru-RU" role="option">Захар</li>
-                  <li class="custom-select__group" data-group-lang="en-US">English</li>
-                  <li data-value="john"      data-lang="en-US" role="option">John</li>
-                  <li class="custom-select__group" data-group-lang="de-DE">Deutsch</li>
-                  <li data-value="lea"       data-lang="de-DE" role="option">Lea</li>
-                  <li class="custom-select__group" data-group-lang="kk-KZ">Қазақша</li>
-                  <li data-value="amira"     data-lang="kk-KZ" role="option">Амира</li>
-                  <li data-value="madi"      data-lang="kk-KZ" role="option">Мади</li>
-                  <li data-value="saule"     data-lang="kk-KZ" role="option">Сауле</li>
-                  <li data-value="zhanar"    data-lang="kk-KZ" role="option">Жанар</li>
-                  <li class="custom-select__group" data-group-lang="uz-UZ">O'zbek</li>
-                  <li data-value="nigora"    data-lang="uz-UZ" role="option">Нигора</li>
-                  <li data-value="zamira"    data-lang="uz-UZ" role="option">Замира</li>
-                  <li data-value="yulduz"    data-lang="uz-UZ" role="option">Юлдуз</li>
-                  <li class="custom-select__group" data-group-lang="he-IL">עברית</li>
-                  <li data-value="naomi"     data-lang="he-IL" role="option">Наоми</li>
-                </ul>
-              </div>
+              <label for="voice-select">Голос</label>
+              <select id="voice-select"></select>
             </div>
             <div>
-              <label>Амплуа</label>
-              <div class="custom-select" id="role-select" data-value="friendly">
-                <button class="custom-select__btn" type="button" aria-haspopup="listbox" aria-expanded="false">
-                  <span>Дружелюбное</span>
-                  <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>
-                </button>
-                <ul class="custom-select__list" hidden role="listbox">
-                  <li data-value="neutral" role="option">Нейтральное</li>
-                  <li data-value="good" role="option">Радостное</li>
-                  <li data-value="evil" role="option">Злое</li>
-                  <li data-value="friendly" role="option" class="selected">Дружелюбное</li>
-                  <li data-value="strict" role="option">Строгое</li>
-                  <li data-value="whisper" role="option">Шёпот</li>
-                  <li data-value="modern" role="option">Современный</li>
-                  <li data-value="classic" role="option">Классический</li>
-                </ul>
-              </div>
+              <label for="role-select">Амплуа</label>
+              <select id="role-select"></select>
             </div>
           </div>
-          <div class="settings-row">
-            <label>Язык распознавания</label>
-            <div class="custom-select" id="lang-recog-select" data-value="ru-RU">
-              <button class="custom-select__btn" type="button" aria-haspopup="listbox" aria-expanded="false">
-                <span>Русский</span>
-                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>
-              </button>
-              <ul class="custom-select__list" hidden role="listbox">
-                <li data-value="auto"  role="option">Авто</li>
-                <li data-value="ru-RU" role="option" class="selected">Русский</li>
-                <li data-value="en-US" role="option">English</li>
-                <li data-value="de-DE" role="option">Deutsch</li>
-                <li data-value="fr-FR" role="option">Français</li>
-                <li data-value="es-ES" role="option">Español</li>
-                <li data-value="it-IT" role="option">Italiano</li>
-                <li data-value="pt-PT" role="option">Português</li>
-                <li data-value="pt-BR" role="option">Português (BR)</li>
-                <li data-value="nl-NL" role="option">Nederlands</li>
-                <li data-value="pl-PL" role="option">Polski</li>
-                <li data-value="sv-SE" role="option">Svenska</li>
-                <li data-value="fi-FI" role="option">Suomi</li>
-                <li data-value="tr-TR" role="option">Türkçe</li>
-                <li data-value="kk-KZ" role="option">Қазақша</li>
-                <li data-value="uz-UZ" role="option">O'zbek</li>
-                <li data-value="he-IL" role="option">עברית</li>
-              </ul>
-            </div>
+          <div class="settings-row" data-dialog-only>
+            <label for="lang-recog-select">Язык распознавания</label>
+            <select id="lang-recog-select">
+              <option value="auto">Авто</option>
+              <option value="ru-RU" selected>Русский</option>
+              <option value="en-US">English</option>
+              <option value="de-DE">Deutsch</option>
+              <option value="fr-FR">Français</option>
+              <option value="es-ES">Español</option>
+              <option value="it-IT">Italiano</option>
+              <option value="pt-PT">Português</option>
+              <option value="pt-BR">Português (BR)</option>
+              <option value="nl-NL">Nederlands</option>
+              <option value="pl-PL">Polski</option>
+              <option value="sv-SE">Svenska</option>
+              <option value="fi-FI">Suomi</option>
+              <option value="tr-TR">Türkçe</option>
+              <option value="kk-KZ">Қазақша</option>
+              <option value="uz-UZ">O'zbek</option>
+              <option value="he-IL">עברית</option>
+            </select>
           </div>
-          <div class="settings-row">
+          <div class="settings-row" data-dialog-only>
             <label>Режим ответа</label>
             <div class="segmented" role="radiogroup" aria-label="Режим ответа">
               <input type="radio" name="output-mode" id="mode-audio" value="audio" checked>
@@ -272,7 +198,7 @@
               <label for="mode-text">Текст</label>
             </div>
           </div>
-          <div class="settings-row">
+          <div class="settings-row" data-dialog-only>
             <div class="settings-label-row">
               <span class="settings-label-with-help">
                 <label for="setting-threshold">Чувствительность VAD</label>
@@ -289,7 +215,7 @@
             </div>
             <input type="range" id="setting-threshold" min="0.1" max="0.9" step="0.1" value="0.5">
           </div>
-          <div class="settings-row">
+          <div class="settings-row" data-dialog-only>
             <div class="settings-label-row">
               <span class="settings-label-with-help">
                 <label for="setting-silence">Пауза тишины</label>
@@ -307,7 +233,7 @@
             <input type="range" id="setting-silence" min="200" max="2000" step="100" value="1000">
           </div>
         </div>
-        <div class="settings-right">
+        <div class="settings-right" data-dialog-only>
           <div class="settings-row settings-row--fill">
             <label for="setting-instructions">Системный промпт</label>
             <textarea id="setting-instructions" spellcheck="false"></textarea>
@@ -320,6 +246,7 @@
     </div>
   </div>
 
-  <script src="static/app.js?v=20260607"></script>
+  <script src="static/voices.js?v=20261128"></script>
+  <script src="static/app.js?v=20261128.2"></script>
 </body>
 </html>

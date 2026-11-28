@@ -1,7 +1,7 @@
 // ---------------------------------------------------------------------------
 // Constants
 // ---------------------------------------------------------------------------
-// Должен совпадать с AUDIO_RATE на сервере и rate в pcm-worklet.
+// Частота захвата, воспроизведения и PCM в настройках сессии.
 const AUDIO_RATE = 44100;
 
 // ---------------------------------------------------------------------------
@@ -10,11 +10,12 @@ const AUDIO_RATE = 44100;
 let ws = null;
 let audioContext = null;
 let mediaStream = null;
-let workletNode = null;
+let workletLoaded = false;
+let captureNode = null;
 let sourceNode = null;
 let silentGain = null;
 let isRecording = false;
-let audioInitialized = false;
+let requestingMic = false;
 let sentAudioSinceStart = false; // были ли отправлены аудио-чанки в текущей записи
 
 // Playback scheduling
@@ -40,6 +41,12 @@ const MAX_RECONNECT_DELAY = 30000;
 
 // Модель, с которой установлено текущее соединение (зашита в URL соединения).
 let connectedModel = null;
+let sessionReady = false;
+let confirmedSettings = null;
+let updateSequence = 0;
+let pendingUpdateId = null;
+let sendWhenReady = false;
+let uploadSessionId = null;
 
 // DOM
 const chat = document.getElementById("chat");
@@ -187,6 +194,7 @@ const DEFAULT_INSTRUCTIONS =
 settingInstructions.value = DEFAULT_INSTRUCTIONS;
 
 function openSettings() {
+  restoreSettings();
   settingsModal.hidden = false;
   settingsBtn.classList.add("active");
 }
@@ -196,207 +204,144 @@ function closeSettings() {
   settingsBtn.classList.remove("active");
 }
 
-function getSelectedVoice() {
-  return document.getElementById("voice-select")?.dataset.value || "masha";
+const modelSelect = document.getElementById("model-select");
+const synthLangSelect = document.getElementById("lang-synth-select");
+const recognitionSelect = document.getElementById("lang-recog-select");
+const voiceSelect = document.getElementById("voice-select");
+const roleSelect = document.getElementById("role-select");
+const synthLanguages = Array.from(synthLangSelect.options, option => [option.value, option.text]);
+
+function populateSelect(select, entries, preferred) {
+  select.replaceChildren(...entries.map(([value, label]) => new Option(label, value)));
+  if (entries.some(([value]) => value === preferred)) select.value = preferred;
 }
 
-function getSelectedLang() {
-  return document.getElementById("lang-recog-select")?.dataset.value || "auto";
+function modelVoices() {
+  return VOICE_CATALOG[modelSelect.selectedOptions[0].dataset.family];
 }
 
-function getSelectedRole() {
-  return document.getElementById("role-select")?.dataset.value || null;
+function updateRoles(preferred) {
+  const { roles } = modelVoices().find(voice => voice.id === voiceSelect.value);
+  roleSelect.disabled = roles.length === 0;
+  const entries = roles.length ? roles.map(role => [role, ROLE_LABELS[role]]) : [["", "Без амплуа"]];
+  populateSelect(roleSelect, entries, preferred);
 }
 
-function getSelectedModel() {
-  return document.getElementById("model-select")?.dataset.value || "speech-realtime-260528";
+function updateVoices(preferredVoice, preferredRole) {
+  const voices = modelVoices().filter(voice => voice.lang === synthLangSelect.value);
+  populateSelect(voiceSelect, voices.map(voice => [voice.id, voice.label]), preferredVoice);
+  updateRoles(preferredRole);
 }
 
-const VOICE_ROLES = {
-  // Female
-  alena:     new Set(["neutral", "good"]),
-  dasha:     new Set(["neutral", "good", "friendly"]),
-  jane:      new Set(["neutral", "good", "evil"]),
-  julia:     new Set(["neutral", "strict"]),
-  lera:      new Set(["neutral", "friendly"]),
-  marina:    new Set(["neutral", "whisper", "friendly"]),
-  masha:     new Set(["good", "strict", "friendly"]),
-  omazh:     new Set(["neutral", "evil"]),
-  saule_ru:  new Set(["neutral", "strict", "whisper"]),
-  yulduz_ru: new Set(["neutral", "strict", "friendly", "whisper"]),
-  zamira_ru: new Set(["neutral", "strict", "friendly"]),
-  zhanar_ru: new Set(["neutral", "strict", "friendly"]),
-  // Male
-  alexander: new Set(["neutral", "good"]),
-  anton:     new Set(["neutral", "good"]),
-  ermil:     new Set(["neutral", "good"]),
-  filipp:    new Set([]),
-  kirill:    new Set(["neutral", "strict", "good"]),
-  madi_ru:   new Set([]),
-  zahar:     new Set(["neutral", "good"]),
-  // English
-  john:      new Set([]),
-  // German
-  lea:       new Set([]),
-  // Kazakh
-  amira:     new Set([]),
-  madi:      new Set([]),
-  saule:     new Set(["neutral", "strict"]),
-  zhanar:    new Set(["neutral", "friendly"]),
-  // Uzbek
-  nigora:    new Set([]),
-  zamira:    new Set(["neutral", "strict", "friendly"]),
-  yulduz:    new Set(["neutral", "strict", "friendly", "whisper"]),
-  // Hebrew
-  naomi:     new Set(["modern", "classic"]),
-};
-
-function setCustomSelectValue(selectEl, value) {
-  const list = selectEl.querySelector(".custom-select__list");
-  const btn  = selectEl.querySelector(".custom-select__btn span");
-  const target = list.querySelector(`li[data-value="${value}"]`);
-  if (!target) return;
-  list.querySelectorAll("li").forEach(li => li.classList.remove("selected"));
-  target.classList.add("selected");
-  selectEl.dataset.value = value;
-  btn.textContent = target.textContent;
-}
-
-function updateRoleOptions(voice) {
-  const allowed = VOICE_ROLES[voice] ?? new Set(["neutral"]);
-  const noRoles = allowed.size === 0;
-  const roleSelect = document.getElementById("role-select");
-  const roleBtn = roleSelect.querySelector(".custom-select__btn");
-
-  roleBtn.disabled = noRoles;
-  roleSelect.classList.toggle("no-roles", noRoles);
-
-  roleSelect.querySelectorAll("li[data-value]").forEach(li => {
-    li.classList.toggle("disabled", noRoles || !allowed.has(li.dataset.value));
-  });
-
-  if (noRoles) {
-    roleSelect.dataset.value = "";
-    roleSelect.querySelector(".custom-select__btn span").textContent = "—";
-    roleSelect.querySelectorAll("li").forEach(li => li.classList.remove("selected"));
-  } else if (!allowed.has(roleSelect.dataset.value)) {
-    const fallback = allowed.has("neutral") ? "neutral"
-      : allowed.has("friendly") ? "friendly"
-      : [...allowed][0];
-    setCustomSelectValue(roleSelect, fallback);
-  }
-}
-
-function initCustomSelect(selectEl) {
-  const btn  = selectEl.querySelector(".custom-select__btn");
-  const list = selectEl.querySelector(".custom-select__list");
-
-  btn.addEventListener("click", e => {
-    e.stopPropagation();
-    const opening = list.hidden;
-    closeAllCustomSelects();
-    if (opening) {
-      list.hidden = false;
-      selectEl.classList.add("open");
-      btn.setAttribute("aria-expanded", "true");
-    }
-  });
-
-  list.addEventListener("click", e => {
-    const li = e.target.closest("li[data-value]");
-    if (!li || li.classList.contains("disabled")) return;
-    setCustomSelectValue(selectEl, li.dataset.value);
-    list.hidden = true;
-    selectEl.classList.remove("open");
-    btn.setAttribute("aria-expanded", "false");
-    selectEl.dispatchEvent(new Event("change", { bubbles: true }));
+function updateModelOptions(lang, voice, role) {
+  const model = modelSelect.selectedOptions[0];
+  const languages = new Set(modelVoices().map(voice => voice.lang));
+  populateSelect(synthLangSelect, synthLanguages.filter(([id]) => languages.has(id)), lang);
+  synthLangSelect.disabled = languages.size === 1;
+  updateVoices(voice, role);
+  document.querySelectorAll("[data-dialog-only]").forEach(el => {
+    el.hidden = model.hasAttribute("data-tts-only");
   });
 }
 
-function closeAllCustomSelects() {
-  document.querySelectorAll(".custom-select.open").forEach(sel => {
-    sel.classList.remove("open");
-    sel.querySelector(".custom-select__list").hidden = true;
-    sel.querySelector(".custom-select__btn").setAttribute("aria-expanded", "false");
-  });
-}
-
-document.addEventListener("click", closeAllCustomSelects);
-
-document.querySelectorAll(".custom-select").forEach(initCustomSelect);
-
-document.getElementById("voice-select").addEventListener("change", () => updateRoleOptions(getSelectedVoice()));
-
-function updateVoiceOptions(lang) {
-  const voiceSelect = document.getElementById("voice-select");
-  voiceSelect.querySelectorAll("li").forEach(li => {
-    const itemLang = li.classList.contains("custom-select__group")
-      ? li.dataset.groupLang
-      : li.dataset.lang;
-    li.style.display = itemLang === lang ? "" : "none";
-  });
-  // Если текущий голос не принадлежит выбранному языку — переключить на первый доступный
-  const current = voiceSelect.querySelector(`li[data-value="${getSelectedVoice()}"]`);
-  if (!current || current.dataset.lang !== lang) {
-    const first = voiceSelect.querySelector(`li[data-lang="${lang}"]`);
-    if (first) {
-      setCustomSelectValue(voiceSelect, first.dataset.value);
-      updateRoleOptions(getSelectedVoice());
-    }
-  }
-}
-
-document.getElementById("lang-synth-select").addEventListener("change", () => {
-  updateVoiceOptions(document.getElementById("lang-synth-select").dataset.value);
-});
-
-updateVoiceOptions("ru-RU");
-updateRoleOptions(getSelectedVoice());
-
-function getSelectedOutputMode() {
-  const selected = document.querySelector('input[name="output-mode"]:checked');
-  return selected ? selected.value : "audio";
-}
-
-function getSessionSettings() {
-  let instructions = settingInstructions.value.trim();
-  if (currentVectorStoreId && currentFilename) {
-    instructions +=
-      `\n\nВАЖНО: файл «${currentFilename}» загружен и проиндексирован. ` +
-      "Инструмент file_search ДОСТУПЕН и содержит этот файл. " +
-      "Для ЛЮБЫХ вопросов о содержимом этого файла ОБЯЗАТЕЛЬНО вызывай file_search — не отвечай по памяти.";
-  }
-  const outputMode = getSelectedOutputMode();
+function readSettings() {
   return {
-    output_modalities: [outputMode],
-    audio: {
-      input: {
-        format: { type: "audio/pcm", rate: AUDIO_RATE },
-        languages: [getSelectedLang()],
-        turn_detection: {
-          type: "server_vad",
-          threshold: parseFloat(settingThreshold.value),
-          silence_duration_ms: parseInt(settingSilence.value),
-        },
-      },
-      output: {
-        format: { type: "audio/pcm", rate: AUDIO_RATE },
-        voice: getSelectedVoice(),
-        ...(getSelectedRole() ? { role: getSelectedRole() } : {}),
-      },
-    },
-    instructions,
-    tools: buildSessionTools(),
-    // При активном RAG форсируем search_index — иначе модель часто игнорирует инструмент
-    tool_choice: currentVectorStoreId
-      ? { type: "function", name: "search_index" }
-      : "auto",
+    model: modelSelect.value,
+    ttsOnly: modelSelect.selectedOptions[0].hasAttribute("data-tts-only"),
+    synthLang: synthLangSelect.value,
+    voice: voiceSelect.value,
+    role: roleSelect.value,
+    language: recognitionSelect.value,
+    outputMode: document.querySelector('input[name="output-mode"]:checked').value,
+    threshold: Number(settingThreshold.value),
+    silence: Number(settingSilence.value),
+    instructions: settingInstructions.value.trim(),
   };
 }
 
+function restoreSettings() {
+  modelSelect.value = settings.model;
+  updateModelOptions(settings.synthLang, settings.voice, settings.role);
+  recognitionSelect.value = settings.language;
+  document.querySelector(`input[name="output-mode"][value="${settings.outputMode}"]`).checked = true;
+  settingThresholdVal.textContent = settingThreshold.value = settings.threshold;
+  settingSilenceVal.textContent = settingSilence.value = settings.silence;
+  settingInstructions.value = settings.instructions;
+}
+
+modelSelect.addEventListener("change", () => {
+  const sameVoice = modelVoices().some(voice => voice.id === voiceSelect.value);
+  const voice = sameVoice ? voiceSelect.value : modelSelect.selectedOptions[0].dataset.defaultVoice;
+  updateModelOptions(synthLangSelect.value, voice, sameVoice ? roleSelect.value : undefined);
+});
+synthLangSelect.addEventListener("change", () => updateVoices());
+voiceSelect.addEventListener("change", () => updateRoles());
+
+updateModelOptions("ru-RU", modelSelect.selectedOptions[0].dataset.defaultVoice, "friendly");
+if (typeof AudioContext !== "function") {
+  document.getElementById("mode-text").checked = true;
+  document.getElementById("mode-audio").disabled = true;
+}
+let settings = readSettings();
+
+function getSessionSettings() {
+  const format = { type: "audio/pcm", rate: AUDIO_RATE };
+  const session = {
+    type: "realtime",
+    output_modalities: [settings.ttsOnly ? "audio" : settings.outputMode],
+    audio: {
+      output: {
+        format,
+        voice: settings.voice,
+        ...(settings.role ? { role: settings.role } : {}),
+      },
+    },
+  };
+  if (settings.ttsOnly) return session;
+  session.audio.input = {
+    format,
+    languages: [settings.language],
+    turn_detection: {
+      type: "server_vad",
+      threshold: settings.threshold,
+      silence_duration_ms: settings.silence,
+    },
+  };
+  session.instructions = settings.instructions;
+  if (currentVectorStoreId) {
+    session.instructions += `\nИспользуй поиск по файлу «${currentFilename}» для вопросов о его содержимом.`;
+  }
+  session.tools = buildSessionTools();
+  session.tool_choice = currentVectorStoreId ? { type: "function", name: "search_index" } : "auto";
+  return session;
+}
+
+function updateControls() {
+  const micUnavailable = microphoneUnavailableReason();
+  const ttsUnavailable = settings.ttsOnly && typeof AudioContext !== "function";
+  textInput.disabled = !sessionReady || ttsUnavailable;
+  sendBtn.disabled = textInput.disabled;
+  micBtn.disabled = !sessionReady || settings.ttsOnly || requestingMic || !!micUnavailable;
+  attachBtn.disabled = !sessionReady || settings.ttsOnly || !!uploadSessionId;
+  micBtn.hidden = attachBtn.hidden = settings.ttsOnly;
+  textInput.placeholder = settings.ttsOnly ? "Введите текст для озвучивания…" : "Введите сообщение…";
+  sendBtn.title = settings.ttsOnly ? "Озвучить" : "Отправить";
+  sendBtn.setAttribute("aria-label", sendBtn.title);
+  if (ttsUnavailable) micStatus.textContent = "Браузер не поддерживает воспроизведение звука. Выберите диалоговую модель для текстового ответа.";
+  else if (settings.ttsOnly) micStatus.textContent = "Синтез речи из текста";
+  else if (micUnavailable) micStatus.textContent = micUnavailable;
+  else if (isRecording) micStatus.textContent = "Говорите…";
+  else micStatus.textContent = sessionReady ? "Нажмите для начала записи" : "Подключение…";
+}
+
 function applySettings() {
-  if (!ws || ws.readyState !== WebSocket.OPEN) return;
-  ws.send(JSON.stringify({ type: "session.update", session: getSessionSettings() }));
+  if (!ws || ws.readyState !== WebSocket.OPEN || settings.model !== connectedModel) return;
+  if (isRecording) stopRecording();
+  sessionReady = false;
+  pendingUpdateId = `settings-${++updateSequence}`;
+  updateStatus("Настройка сессии…", false);
+  updateControls();
+  ws.send(JSON.stringify({ type: "session.update", event_id: pendingUpdateId, session: getSessionSettings() }));
 }
 
 settingThreshold.addEventListener("input", () => {
@@ -419,32 +364,20 @@ document.addEventListener("keydown", (e) => {
 });
 
 settingsApply.addEventListener("click", () => {
-  const voice = getSelectedVoice();
-  const modelChanged = getSelectedModel() !== connectedModel;
-  // Голос без амплуа: реконнект для сброса стейта роли в сессии Yandex.
-  // Модель задаётся только при подключении — её смена тоже требует реконнекта.
-  const noRoles = (VOICE_ROLES[voice]?.size ?? 1) === 0;
-  const needsReconnect = !!ws && (modelChanged || noRoles);
-
-  // Реконнект обнуляет сессию Yandex и отвязывает загруженный документ —
-  // спрашиваем подтверждение, если файл прикреплён.
-  if (needsReconnect && currentVectorStoreId) {
-    const reason = modelChanged ? "Смена модели" : "Выбранный голос";
-    const ok = confirm(
-      `${reason} требует переподключения, при котором загруженный документ ` +
-      `«${currentFilename}» будет отвязан. Продолжить?`
-    );
-    if (!ok) {
-      // Откатываем выбор модели к подключённой — UI не должен врать
-      if (modelChanged) setCustomSelectValue(document.getElementById("model-select"), connectedModel);
-      return; // модалка остаётся открытой
-    }
+  const next = readSettings();
+  // Отсутствующее поле role не сбрасывает значение, уже заданное в сессии.
+  const needsReconnect = next.model !== connectedModel || (settings.role && !next.role);
+  if (needsReconnect && (currentVectorStoreId || uploadSessionId) &&
+      !confirm("Для этих настроек нужна новая сессия. Загруженный файл будет отвязан. Продолжить?")) {
+    return;
   }
-
+  settings = next;
   closeSettings();
   if (needsReconnect) {
-    reconnectAttempts = 0;
-    ws.close();
+    stopRecording(false);
+    sessionReady = false;
+    updateControls();
+    if (ws && ws.readyState < WebSocket.CLOSING) ws.close();
   } else {
     applySettings();
   }
@@ -466,25 +399,27 @@ function connect() {
   const wsUrl = new URL("ws", document.baseURI);
   wsUrl.protocol = protocol;
   // Модель зашита в URL соединения с Yandex на сервере — передаём её query-параметром.
-  connectedModel = getSelectedModel();
+  connectedModel = settings.model;
   wsUrl.searchParams.set("model", connectedModel);
   ws = new WebSocket(wsUrl.href);
 
   ws.onopen = () => {
-    updateStatus("Подключено", true);
-    reconnectAttempts = 0;
-    micBtn.disabled = false;
-    attachBtn.disabled = false;
-    micStatus.textContent = "Нажмите для начала записи";
-    // textInput и sendBtn включаются в session.updated — сессия готова принимать сообщения
+    updateStatus("Настройка сессии…", false);
   };
 
   ws.onclose = () => {
+    sessionReady = false;
+    pendingUpdateId = null;
+    sendWhenReady = false;
+    stopRecording(false);
+    stopPlayback();
+    finalizeAssistantMessage();
+    lastCompletedFullText = currentItemRawText = "";
+    currentUserBubble = currentUserItemId = null;
+    lastUserQueryAt = firstDeltaAt = null;
     updateStatus("Отключено", false);
-    micBtn.disabled = true;
-    textInput.disabled = true;
-    sendBtn.disabled = true;
-    attachBtn.disabled = true;
+    uploadSessionId = null;
+    updateControls();
     // Сбрасываем RAG — каждая сессия начинается с чистого листа
     sessionId = null;
     currentVectorStoreId = null;
@@ -521,16 +456,29 @@ function handleMessage(event) {
       break;
 
     case "session.created":
-      updateStatus("Сессия активна", true);
       // Применяем пользовательские настройки поверх серверных defaults
       applySettings();
       break;
 
-    case "session.updated":
+    case "session.updated": {
+      // Провайдер присылает несколько обновлений, включая промежуточное со старым голосом.
+      const output = msg.session?.audio?.output;
+      const mode = settings.ttsOnly ? "audio" : settings.outputMode;
+      if (connectedModel !== settings.model || output?.voice !== settings.voice ||
+          (settings.role && output.role !== settings.role) ||
+          !msg.session.output_modalities?.includes(mode)) break;
+      sessionReady = true;
+      confirmedSettings = settings;
+      pendingUpdateId = null;
+      reconnectAttempts = 0;
       updateStatus("Сессия активна", true);
-      textInput.disabled = false;
-      sendBtn.disabled = false;
+      updateControls();
+      if (sendWhenReady) {
+        sendWhenReady = false;
+        sendTextMessage();
+      }
       break;
+    }
 
     // Audio response chunks
     case "response.audio.delta":
@@ -570,12 +518,35 @@ function handleMessage(event) {
 
     // Response complete
     case "response.done":
+      if (msg.response?.status === "failed") {
+        addSystemMessage("Ошибка ответа: " + (msg.response.status_details?.error?.message || "генерация прервана"));
+      }
       finalizeAssistantMessage(msg.response?.usage);
       break;
 
     case "error": {
       const errMsg = msg.error?.message || "Unknown error";
       addSystemMessage("Ошибка: " + errMsg);
+      if (pendingUpdateId && (!msg.error?.event_id || msg.error.event_id === pendingUpdateId)) {
+        pendingUpdateId = null;
+        sendWhenReady = false;
+        if (confirmedSettings && settings !== confirmedSettings) {
+          const reconnect = settings.model !== confirmedSettings.model || (settings.role && !confirmedSettings.role);
+          if (reconnect && (currentVectorStoreId || uploadSessionId) &&
+              !confirm("Для восстановления настроек нужна новая сессия. Загруженный файл будет отвязан. Продолжить?")) {
+            updateStatus("Ошибка настройки сессии", false);
+            openSettings();
+            break;
+          }
+          settings = confirmedSettings;
+          addSystemMessage("Возвращаю последние подтверждённые настройки.");
+          if (reconnect) ws.close();
+          else applySettings();
+        } else {
+          updateStatus("Ошибка настройки сессии", false);
+          addSystemMessage("Откройте настройки, выберите параметры и нажмите «Применить».");
+        }
+      }
       break;
     }
   }
@@ -584,16 +555,33 @@ function handleMessage(event) {
 // ---------------------------------------------------------------------------
 // Audio capture (push-to-talk)
 // ---------------------------------------------------------------------------
+function microphoneUnavailableReason() {
+  if (window.isSecureContext === false) {
+    return "Для микрофона откройте демо по HTTPS. При локальном запуске используйте localhost.";
+  }
+  if (typeof navigator.mediaDevices?.getUserMedia !== "function" || typeof AudioContext !== "function") {
+    return "Запись с микрофона недоступна в этом браузере. Откройте демо в современном браузере.";
+  }
+  return "";
+}
+
 async function initAudioContext() {
   if (audioContext) return;
   audioContext = new AudioContext({ sampleRate: AUDIO_RATE });
 }
 
 async function initAudio() {
-  if (audioInitialized) return;
   await initAudioContext();
-  await audioContext.audioWorklet.addModule(new URL("static/pcm-worklet.js", document.baseURI).href);
-  mediaStream = await navigator.mediaDevices.getUserMedia({
+  if (audioContext.state === "suspended") await audioContext.resume();
+  if (!workletLoaded && typeof audioContext.audioWorklet?.addModule === "function" &&
+      typeof AudioWorkletNode === "function") {
+    await audioContext.audioWorklet.addModule(new URL("static/pcm-worklet.js", document.baseURI).href);
+    workletLoaded = true;
+  }
+  if (!workletLoaded && typeof audioContext.createScriptProcessor !== "function") {
+    throw new Error("Браузер не поддерживает обработку звука с микрофона. Обновите браузер.");
+  }
+  return navigator.mediaDevices.getUserMedia({
     audio: {
       sampleRate: AUDIO_RATE,
       channelCount: 1,
@@ -601,30 +589,38 @@ async function initAudio() {
       noiseSuppression: true,
     },
   });
-  audioInitialized = true;
 }
 
-async function startRecording() {
-  if (isRecording) return;
-  if (audioContext && audioContext.state === "suspended") {
-    await audioContext.resume();
+function sendMicrophoneAudio(buffer) {
+  if (!isRecording || !sessionReady || ws?.readyState !== WebSocket.OPEN) return;
+  ws.send(JSON.stringify({ type: "input_audio_buffer.append", audio: arrayBufferToBase64(buffer) }));
+  sentAudioSinceStart = true;
+}
+
+function startRecording(stream) {
+  mediaStream = stream;
+  sourceNode = audioContext.createMediaStreamSource(stream);
+  if (workletLoaded) {
+    captureNode = new AudioWorkletNode(audioContext, "pcm-processor");
+    captureNode.port.onmessage = event => sendMicrophoneAudio(event.data);
+  } else {
+    // В некоторых браузерах доступ к микрофону есть, а AudioWorklet отсутствует.
+    captureNode = audioContext.createScriptProcessor(4096, 1, 1);
+    captureNode.onaudioprocess = event => {
+      const samples = event.inputBuffer.getChannelData(0);
+      const pcm = Int16Array.from(samples, sample => {
+        const s = Math.max(-1, Math.min(1, sample));
+        return s < 0 ? s * 0x8000 : s * 0x7fff;
+      });
+      sendMicrophoneAudio(pcm.buffer);
+    };
   }
 
-  sourceNode = audioContext.createMediaStreamSource(mediaStream);
-  workletNode = new AudioWorkletNode(audioContext, "pcm-processor");
-
-  workletNode.port.onmessage = (event) => {
-    if (!isRecording || !ws || ws.readyState !== WebSocket.OPEN) return;
-    const base64 = arrayBufferToBase64(event.data);
-    ws.send(JSON.stringify({ type: "input_audio_buffer.append", audio: base64 }));
-    sentAudioSinceStart = true;
-  };
-
-  // Connect worklet through silent gain so it processes audio
+  // Тихий выход поддерживает обработку аудио без эха в динамиках.
   silentGain = audioContext.createGain();
   silentGain.gain.value = 0;
-  sourceNode.connect(workletNode);
-  workletNode.connect(silentGain);
+  sourceNode.connect(captureNode);
+  captureNode.connect(silentGain);
   silentGain.connect(audioContext.destination);
 
   isRecording = true;
@@ -633,13 +629,16 @@ async function startRecording() {
   micStatus.textContent = "Говорите...";
 }
 
-function stopRecording() {
-  if (!isRecording) return;
+function stopRecording(commit = true) {
+  mediaStream?.getTracks().forEach(track => track.stop());
+  mediaStream = null;
   isRecording = false;
 
-  if (workletNode) {
-    workletNode.disconnect();
-    workletNode = null;
+  if (captureNode) {
+    if (captureNode.port) captureNode.port.onmessage = null;
+    else captureNode.onaudioprocess = null;
+    captureNode.disconnect();
+    captureNode = null;
   }
   if (sourceNode) {
     sourceNode.disconnect();
@@ -652,7 +651,7 @@ function stopRecording() {
 
   // Commit audio buffer — только если реально что-то отправили,
   // иначе Yandex ответит ошибкой на пустой commit
-  if (sentAudioSinceStart && ws && ws.readyState === WebSocket.OPEN) {
+  if (commit && sentAudioSinceStart && ws && ws.readyState === WebSocket.OPEN) {
     ws.send(JSON.stringify({ type: "input_audio_buffer.commit" }));
   }
   sentAudioSinceStart = false;
@@ -838,15 +837,27 @@ function addSystemMessage(text) {
 // ---------------------------------------------------------------------------
 async function handleMicToggle(e) {
   e.preventDefault();
-  if (!isRecording) {
-    try {
-      await initAudio();
-      await startRecording();
-    } catch (err) {
-      addSystemMessage("Не удалось получить доступ к микрофону: " + err.message);
-    }
-  } else {
+  if (isRecording) {
     stopRecording();
+    return;
+  }
+  if (requestingMic || !sessionReady || settings.ttsOnly || microphoneUnavailableReason()) return;
+  const socket = ws;
+  requestingMic = true;
+  updateControls();
+  try {
+    const stream = await initAudio();
+    if (!sessionReady || settings.ttsOnly || socket !== ws || ws.readyState !== WebSocket.OPEN) {
+      stream.getTracks().forEach(track => track.stop());
+      return;
+    }
+    startRecording(stream);
+  } catch (err) {
+    stopRecording(false);
+    addSystemMessage("Не удалось получить доступ к микрофону: " + err.message);
+  } finally {
+    requestingMic = false;
+    updateControls();
   }
 }
 
@@ -857,13 +868,30 @@ micBtn.addEventListener("click", handleMicToggle);
 // ---------------------------------------------------------------------------
 async function sendTextMessage() {
   const text = textInput.value.trim();
-  if (!text || !ws || ws.readyState !== WebSocket.OPEN) return;
+  if (!text || !sessionReady || !ws || ws.readyState !== WebSocket.OPEN) return;
 
-  textInput.value = "";
+  const socket = ws;
 
   // Init AudioContext for playback (requires user gesture — button click satisfies it)
-  await initAudioContext();
-
+  if (settings.ttsOnly || settings.outputMode === "audio") {
+    try {
+      await initAudioContext();
+      if (audioContext.state === "suspended") await audioContext.resume();
+    } catch {
+      if (ws !== socket || socket.readyState !== WebSocket.OPEN || !sessionReady) return;
+      if (settings.ttsOnly) {
+        addSystemMessage("Браузер не смог включить звук. Разрешите воспроизведение или выберите диалоговую модель для текстового ответа.");
+      } else {
+        addSystemMessage("Браузер не смог включить звук. Переключаю ответ на текст.");
+        settings = { ...settings, outputMode: "text" };
+        sendWhenReady = true;
+        applySettings();
+      }
+      return;
+    }
+  }
+  if (ws !== socket || socket.readyState !== WebSocket.OPEN || !sessionReady) return;
+  textInput.value = "";
   addUserMessage(text);
 
   ws.send(JSON.stringify({
@@ -897,7 +925,9 @@ function setFileStatus(text, state) {
 
 async function handleFileUpload(e) {
   const file = e.target.files[0];
-  if (!file) return;
+  if (!file || !sessionReady || settings.ttsOnly || uploadSessionId) return;
+  const targetSession = sessionId;
+  uploadSessionId = targetSession;
   fileInput.value = "";
 
   setFileStatus(`Загрузка ${file.name}…`, "loading");
@@ -907,7 +937,7 @@ async function handleFileUpload(e) {
   try {
     const formData = new FormData();
     formData.append("file", file);
-    formData.append("session_id", sessionId);
+    formData.append("session_id", targetSession);
 
     const resp = await fetch("api/upload", { method: "POST", body: formData });
 
@@ -917,6 +947,7 @@ async function handleFileUpload(e) {
     }
 
     const data = await resp.json();
+    if (sessionId !== targetSession) return;
     currentVectorStoreId = data.vector_store_id;
     currentFilename = data.filename;
 
@@ -944,11 +975,14 @@ async function handleFileUpload(e) {
     attachBtn.classList.add("has-file");
     addSystemMessage(`RAG активирован: «${data.filename}». Задавайте вопросы по документу.`);
   } catch (err) {
+    if (sessionId !== targetSession) return;
     setFileStatus(`Ошибка: ${err.message}`, "error");
-    currentVectorStoreId = null;
-    currentFilename = null;
+    attachBtn.classList.toggle("has-file", !!currentVectorStoreId);
   } finally {
-    attachBtn.disabled = false;
+    if (uploadSessionId === targetSession) {
+      uploadSessionId = null;
+      updateControls();
+    }
   }
 }
 
